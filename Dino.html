@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Chrome://dino</title>
+    <style>
+        * {
+            user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background: linear-gradient(145deg, #2b2b2b 0%, #1e1e1e 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Courier New', 'VT323', monospace;
+            margin: 0;
+            padding: 20px;
+        }
+
+        .game-container {
+            background: #f7f7f7;
+            border-radius: 28px;
+            padding: 20px 25px 25px 25px;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.6);
+        }
+
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 12px;
+            box-shadow: 0 8px 18px rgba(0,0,0,0.2);
+            cursor: pointer;
+        }
+
+        .info-panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-top: 18px;
+            font-weight: bold;
+            background: #e6e3da;
+            padding: 8px 18px;
+            border-radius: 60px;
+            font-size: 1.4rem;
+            gap: 25px;
+            box-shadow: inset 0 1px 3px rgba(0,0,0,0.1), 0 2px 3px rgba(0,0,0,0.1);
+        }
+
+        .score-board {
+            background: #2c2e31;
+            color: #f0f0f0;
+            padding: 4px 16px;
+            border-radius: 32px;
+            letter-spacing: 1px;
+            font-family: monospace;
+            font-size: 1.5rem;
+        }
+
+        .restart-btn {
+            background: #4a6e46;
+            border: none;
+            font-family: inherit;
+            font-weight: bold;
+            font-size: 1rem;
+            padding: 4px 20px;
+            border-radius: 40px;
+            color: white;
+            cursor: pointer;
+            transition: 0.1s linear;
+            box-shadow: 0 3px 0 #1f3b1c;
+        }
+
+        .restart-btn:active {
+            transform: translateY(2px);
+            box-shadow: 0 1px 0 #1f3b1c;
+        }
+
+        .status {
+            background: #000000aa;
+            backdrop-filter: blur(2px);
+            padding: 4px 14px;
+            border-radius: 32px;
+            color: #ffec9f;
+            text-shadow: 0 0 2px black;
+        }
+
+        @media (max-width: 550px) {
+            .game-container {
+                padding: 12px 18px;
+            }
+            .info-panel {
+                font-size: 1rem;
+                gap: 12px;
+            }
+            .score-board {
+                font-size: 1.2rem;
+            }
+        }
+    </style>
+</head>
+<body>
+<div>
+    <div class="game-container">
+        <canvas id="gameCanvas" width="800" height="200" tabindex="0"></canvas>
+        <div class="info-panel">
+            <span>🦖 DINO RUNNER</span>
+            <div style="display: flex; gap: 15px; align-items: center;">
+                <span class="score-board">SCORE: <span id="scoreValue">0</span></span>
+                <span class="score-board" style="background:#3a3c3f;">🏆 HIGH: <span id="highScoreValue">0</span></span>
+                <button class="restart-btn" id="restartButton">🏁 RESTART</button>
+            </div>
+        </div>
+        <div style="text-align: center; margin-top: 12px; font-size: 0.75rem; color: #3d3c35; font-weight: bold;">
+            ␣ SPACE / ↑  JUMP  &nbsp;&nbsp;|&nbsp;&nbsp;  ▼  DOWN  &nbsp;&nbsp;|&nbsp;&nbsp;  R / RESTART
+        </div>
+    </div>
+</div>
+
+<script>
+    (function(){
+        // ---------- CANVAS ----------
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // ---------- GAME DIMENSIONS ----------
+        const GROUND_Y = 160;      // ground y-coordinate (pixels from top)
+        const CANVAS_W = 800;
+        const CANVAS_H = 200;
+        
+        // ---------- DINO properties ----------
+        const DINO_WIDTH = 22;
+        const DINO_HEIGHT = 26;
+        const DINO_X = 60;          // fixed x position
+        
+        let dinoY = GROUND_Y - DINO_HEIGHT;   // standing on ground
+        let dinoBaseY = GROUND_Y - DINO_HEIGHT;
+        let dinoVelocity = 0;
+        let gravity = 0.8;
+        let jumpPower = -11;
+        let isOnGround = true;
+        let isDucking = false;
+        let normalHeight = DINO_HEIGHT;
+        let duckHeight = 16;         // when ducking
+        
+        // actual render dimensions
+        let currentDinoHeight = normalHeight;
+        let currentDinoY = dinoY;
+        
+        // ---------- GAME STATE ----------
+        let gameRunning = true;
+        let score = 0;
+        let highScore = localStorage.getItem('dinoHighScore') ? parseInt(localStorage.getItem('dinoHighScore')) : 0;
+        let frameCounter = 0;
+        let speed = 5;               // initial obstacle speed
+        let speedMultiplier = 1;
+        let nextObstacleFrames = 0;
+        let obstacles = [];
+        
+        // ---------- OBSTACLE TYPES ----------
+        const CACTUS_SMALL = 'cactus_small';
+        const CACTUS_LARGE = 'cactus_large';
+        const BIRD = 'bird';
+        
+        // obstacle variations (width, height, yOffset)
+        const obstacleData = {
+            [CACTUS_SMALL]: { width: 12, height: 22, yBase: GROUND_Y - 22, color: '#2d6a4f', legs: false },
+            [CACTUS_LARGE]: { width: 16, height: 32, yBase: GROUND_Y - 32, color: '#1b4d3e', legs: false },
+            [BIRD]: { width: 22, height: 16, yBase: GROUND_Y - 32, color: '#8b5a2b', legs: true } // bird flying
+        };
+        
+        // helper: random int
+        function randomInt(min, max) {
+            return Math.floor(Math.random() * (max - min + 1)) + min;
+        }
+        
+        // spawn new obstacle
+        function spawnObstacle() {
+            if (!gameRunning) return;
+            let type;
+            // dynamic probabilities: birds more common after 200 score, large cactus after 250
+            let r = Math.random();
+            if (score < 150) {
+                type = r < 0.7 ? CACTUS_SMALL : CACTUS_LARGE;
+            } else if (score < 400) {
+                if (r < 0.5) type = CACTUS_SMALL;
+                else if (r < 0.75) type = CACTUS_LARGE;
+                else type = BIRD;
+            } else {
+                if (r < 0.4) type = CACTUS_SMALL;
+                else if (r < 0.65) type = CACTUS_LARGE;
+                else type = BIRD;
+            }
+            
+            const data = obstacleData[type];
+            let yPos = data.yBase;
+            // small variation for bird height (fly up/down)
+            if (type === BIRD) {
+                // bird flies between GROUND_Y-42 and GROUND_Y-26
+                yPos = GROUND_Y - randomInt(38, 26);
+            }
+            
+            obstacles.push({
+                type: type,
+                x: CANVAS_W,
+                width: data.width,
+                height: data.height,
+                y: yPos,
+                color: data.color,
+                wings: type === BIRD
+            });
+        }
+        
+        // update obstacles: move, collision, remove out-of-screen
+        function updateObstacles() {
+            // move left
+            for (let i = 0; i < obstacles.length; i++) {
+                obstacles[i].x -= speed;
+            }
+            // remove offscreen
+            obstacles = obstacles.filter(obs => obs.x + obs.width > 0);
+            
+            // collision detection (rect vs rect) with precise dino bounding box (respect duck)
+            let dinoLeft = DINO_X;
+            let dinoRight = DINO_X + DINO_WIDTH;
+            let dinoTop = currentDinoY;
+            let dinoBottom = currentDinoY + currentDinoHeight;
+            
+            for (let obs of obstacles) {
+                let obsLeft = obs.x;
+                let obsRight = obs.x + obs.width;
+                let obsTop = obs.y;
+                let obsBottom = obs.y + obs.height;
+                
+                if (dinoRight > obsLeft && dinoLeft < obsRight && dinoBottom > obsTop && dinoTop < obsBottom) {
+                    gameRunning = false;
+                    break;
+                }
+            }
+        }
+        
+        // update dino physics + ducking logic
+        function updateDino() {
+            if (!gameRunning) return;
+            
+            // apply gravity
+            dinoVelocity += gravity;
+            let newY = dinoY + dinoVelocity;
+            
+            // ground collision (depending on ducking or not)
+            let currentGroundLimit = GROUND_Y - currentDinoHeight;
+            if (newY >= currentGroundLimit) {
+                newY = currentGroundLimit;
+                dinoVelocity = 0;
+                isOnGround = true;
+            } else {
+                isOnGround = false;
+            }
+            dinoY = newY;
+            
+            // update current dimensions based on duck (only if on ground & pressing duck)
+            if (isDucking && isOnGround) {
+                currentDinoHeight = duckHeight;
+            } else {
+                currentDinoHeight = normalHeight;
+            }
+            
+            // adjust Y position when ducking on ground to keep feet aligned
+            if (isDucking && isOnGround) {
+                currentDinoY = GROUND_Y - duckHeight;
+            } else {
+                currentDinoY = dinoY;
+            }
+            
+            // extra safety: when mid-air, never duck, reset height
+            if (!isOnGround) {
+                currentDinoHeight = normalHeight;
+                currentDinoY = dinoY;
+            }
+        }
+        
+        // Scoring and game difficulty
+        function updateScoreAndDifficulty() {
+            if (!gameRunning) return;
+            // Increment score each frame ~ roughly 60 fps
+            frameCounter++;
+            if (frameCounter % 6 === 0) {  // roughly 10 points per second at 60fps
+                score++;
+                // update highscore
+                if (score > highScore) {
+                    highScore = score;
+                    localStorage.setItem('dinoHighScore', highScore);
+                    document.getElementById('highScoreValue').innerText = highScore;
+                }
+                document.getElementById('scoreValue').innerText = score;
+                
+                // increase speed dynamically (max 15)
+                if (score < 800) {
+                    speed = 5 + Math.floor(score / 140);
+                    if (speed > 14) speed = 14;
+                } else {
+                    speed = 14;
+                }
+            }
+        }
+        
+        // Obstacle spawning logic (dynamic based on current speed)
+        function manageSpawning() {
+            if (!gameRunning) return;
+            // dynamic spawn delay: higher speed = more frequent obstacles
+            let baseDelay = Math.max(40, 70 - Math.floor(speed * 1.8));
+            if (nextObstacleFrames <= 0) {
+                // optional: avoid obstacle stacking (if last obstacle too close)
+                let lastObs = obstacles.length ? obstacles[obstacles.length-1] : null;
+                let tooClose = lastObs && (lastObs.x > CANVAS_W - 130);
+                if (!tooClose) {
+                    spawnObstacle();
+                }
+                nextObstacleFrames = randomInt(baseDelay - 5, baseDelay + 12);
+            } else {
+                nextObstacleFrames--;
+            }
+        }
+        
+        // reset full game state
+        function resetGame() {
+            gameRunning = true;
+            score = 0;
+            speed = 5;
+            obstacles = [];
+            dinoY = GROUND_Y - normalHeight;
+            dinoVelocity = 0;
+            isOnGround = true;
+            isDucking = false;
+            currentDinoHeight = normalHeight;
+            currentDinoY = dinoY;
+            frameCounter = 0;
+            nextObstacleFrames = 12;   // quick first obstacle
+            document.getElementById('scoreValue').innerText = "0";
+            // preserve highscore from localStorage already shown
+            document.getElementById('highScoreValue').innerText = highScore;
+            // small initial spawn delay
+        }
+        
+        // ----- GAME CONTROLS (Keyboard + touch friendly) -----
+        function handleJump(e) {
+            if (!gameRunning) {
+                // if game over, pressing jump/up/space restarts the game (quick restart)
+                if (e.code === 'Space' || e.code === 'ArrowUp' || e.key === 'ArrowUp' || e.key === ' ') {
+                    e.preventDefault();
+                    resetGame();
+                }
+                return;
+            }
+            
+            // prevent page scroll with arrow keys / space
+            if (e.code === 'Space' || e.code === 'ArrowUp' || e.key === 'ArrowUp' || e.key === ' ') {
+                e.preventDefault();
+                // only jump if on ground and NOT ducking (or ducking cancels duck when jumping)
+                if (isOnGround && !isDucking) {
+                    dinoVelocity = jumpPower;
+                    isOnGround = false;
+                    // small sound-like effect? no audio required, but feels snappy.
+                }
+            }
+            
+            // Duck (ArrowDown)
+            if (e.code === 'ArrowDown' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (gameRunning && isOnGround) {
+                    isDucking = true;
+                }
+            }
+        }
+        
+        function handleDuckEnd(e) {
+            if (e.code === 'ArrowDown' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                isDucking = false;
+                // restore full height on ground (will correct next update)
+                if (isOnGround) {
+                    currentDinoHeight = normalHeight;
+                    currentDinoY = GROUND_Y - normalHeight;
+                    dinoY = GROUND_Y - normalHeight;
+                }
+            }
+        }
+        
+        // also for touch/ mobile: simple onscreen gestures?
+        // we implement canvas tap = jump (easy for mobile)
+        function handleCanvasTap(e) {
+            e.preventDefault();
+            if (!gameRunning) {
+                resetGame();
+                return;
+            }
+            // jump on any canvas click/tap
+            if (isOnGround && !isDucking) {
+                dinoVelocity = jumpPower;
+                isOnGround = false;
+            }
+        }
+        
+        // mobile duck simulation: we add a "DUCK" button? but we can use window "keydown" alternative:
+        // On mobile we use touch events for duck via extra area? But better to handle 'keydown' globally as well.
+        // but also prevent default context menu on canvas.
+        canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            handleCanvasTap(e);
+        });
+        canvas.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            handleCanvasTap(e);
+        });
+        
+        // Keyboard listeners
+        window.addEventListener('keydown', handleJump);
+        window.addEventListener('keyup', handleDuckEnd);
+        // also specially for restart using "R" key
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'r' || e.key === 'R') {
+                e.preventDefault();
+                resetGame();
+            }
+            // maintain duck if arrow down pressed while game over? fine
+        });
+        
+        // restart button
+        document.getElementById('restartButton').addEventListener('click', () => {
+            resetGame();
+        });
+        
+        // ----- DRAW EVERYTHING (retro pixel style)-----
+        function drawGround() {
+            ctx.fillStyle = '#e1d9c6';
+            ctx.fillRect(0, GROUND_Y, CANVAS_W, CANVAS_H - GROUND_Y + 2);
+            // ground line
+            ctx.fillStyle = '#5a4a3a';
+            ctx.fillRect(0, GROUND_Y - 2, CANVAS_W, 3);
+            // little gravel
+            ctx.fillStyle = '#b59a6b';
+            for(let i=0;i<12;i++) {
+                let x = (frameCounter*0.5 + i*37) % CANVAS_W;
+                ctx.fillRect(x, GROUND_Y-1, 2, 2);
+            }
+        }
+        
+        function drawDino() {
+            let x = DINO_X;
+            let y = currentDinoY;
+            let h = currentDinoHeight;
+            let w = DINO_WIDTH;
+            
+            // Body
+            ctx.fillStyle = '#2f3e2e';
+            ctx.fillRect(x, y, w, h);
+            // Belly
+            ctx.fillStyle = '#4a6e3b';
+            ctx.fillRect(x+3, y+4, w-6, h-8);
+            // Eye
+            ctx.fillStyle = '#f5f2e0';
+            ctx.beginPath();
+            ctx.arc(x + w-5, y+6, 3, 0, Math.PI*2);
+            ctx.fill();
+            ctx.fillStyle = '#000';
+            ctx.beginPath();
+            ctx.arc(x + w-4, y+5, 1.2, 0, Math.PI*2);
+            ctx.fill();
+            // pupil glint
+            ctx.fillStyle = 'white';
+            ctx.beginPath();
+            ctx.arc(x + w-3.5, y+4.5, 0.5, 0, Math.PI*2);
+            ctx.fill();
+            
+            // Spike on back (if not ducking)
+            if (currentDinoHeight > 18) {
+                ctx.fillStyle = '#1f3b1c';
+                ctx.beginPath();
+                ctx.moveTo(x+4, y-3);
+                ctx.lineTo(x+8, y);
+                ctx.lineTo(x+12, y-3);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.moveTo(x+12, y-3);
+                ctx.lineTo(x+16, y);
+                ctx.lineTo(x+20, y-3);
+                ctx.fill();
+            }
+            
+            // Legs animation (wiggly)
+            let legOffset = (Math.sin(Date.now() * 0.02) * 2) | 0;
+            if(isOnGround){
+                ctx.fillStyle = '#26431f';
+                ctx.fillRect(x+4, y+h-4, 5, 6);
+                ctx.fillRect(x+13, y+h-4, 5, 6);
+                if(legOffset>0){
+                    ctx.fillRect(x+2, y+h-3, 4, 5);
+                    ctx.fillRect(x+16, y+h-3, 4, 5);
+                }
+            } else {
+                ctx.fillRect(x+4, y+h-4, 5, 6);
+                ctx.fillRect(x+13, y+h-4, 5, 6);
+            }
+        }
+        
+        function drawObstacles() {
+            for(let obs of obstacles) {
+                let x = obs.x;
+                let y = obs.y;
+                let w = obs.width;
+                let h = obs.height;
+                // Cactus style
+                if (obs.type === CACTUS_SMALL || obs.type === CACTUS_LARGE) {
+                    ctx.fillStyle = obs.color;
+                    ctx.fillRect(x, y, w, h);
+                    ctx.fillStyle = '#1f4f2d';
+                    ctx.fillRect(x+3, y-4, 4, 8);
+                    if (obs.type === CACTUS_LARGE) {
+                        ctx.fillRect(x+9, y-6, 4, 10);
+                    }
+                    // spikes
+                    ctx.fillStyle = '#154f26';
+                    for(let i=0;i<2;i++) ctx.fillRect(x+2+i*5, y+4, 2, 4);
+                } 
+                else if (obs.type === BIRD) {
+                    ctx.fillStyle = '#ac6b3a';
+                    ctx.fillRect(x, y, w, h);
+                    ctx.fillStyle = '#e0b074';
+                    ctx.fillRect(x+4, y+4, 5, 5);
+                    // wings flapping
+                    let flap = Math.sin(Date.now() * 0.018) > 0 ? -4 : 2;
+                    ctx.fillStyle = '#874e23';
+                    ctx.fillRect(x-3, y+4+flap*0.5, 6, 5);
+                    ctx.fillRect(x+w-3, y+4+flap*0.5, 6, 5);
+                    ctx.fillStyle = '#3e2a1f';
+                    ctx.beginPath();
+                    ctx.ellipse(x+w-5, y+6, 2, 2, 0, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+        }
+        
+        function drawUIextra() {
+            if(!gameRunning){
+                ctx.font = 'bold 24px "Courier New", monospace';
+                ctx.fillStyle = '#202010';
+                ctx.shadowBlur = 0;
+                ctx.fillText('☠️ GAME OVER ☠️', CANVAS_W/2-120, 70);
+                ctx.font = '16px monospace';
+                ctx.fillStyle = '#4d3a2b';
+                ctx.fillText('Press SPACE / ↑  or tap canvas', CANVAS_W/2-150, 115);
+                ctx.fillText('Press R or RESTART button', CANVAS_W/2-115, 145);
+            }
+            // Instructions reminder small
+            ctx.font = '10px monospace';
+            ctx.fillStyle = '#65604e';
+            ctx.fillText('↓ duck', CANVAS_W-65, GROUND_Y-8);
+        }
+        
+        // animated clouds (flavor)
+        let cloudOffset = 0;
+        function drawClouds() {
+            cloudOffset = (cloudOffset + 0.3) % CANVAS_W;
+            ctx.fillStyle = '#cecaba';
+            ctx.beginPath();
+            ctx.ellipse((40+cloudOffset*0.6)%CANVAS_W, 30, 25, 18, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse((80+cloudOffset*0.6)%CANVAS_W, 28, 30, 20, 0, 0, Math.PI*2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse((620-cloudOffset*0.4)%CANVAS_W, 45, 28, 16, 0, 0, Math.PI*2);
+            ctx.fill();
+        }
+        
+        // main animation loop
+        function gameLoop() {
+            if (gameRunning) {
+                updateDino();
+                updateObstacles();
+                updateScoreAndDifficulty();
+                manageSpawning();
+            }
+            // rendering
+            ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+            // sky
+            ctx.fillStyle = '#f7efd6';
+            ctx.fillRect(0, 0, CANVAS_W, GROUND_Y-2);
+            drawClouds();
+            drawGround();
+            drawObstacles();
+            drawDino();
+            drawUIextra();
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // initial highscore UI
+        document.getElementById('highScoreValue').innerText = highScore;
+        resetGame();   // fresh start
+        gameLoop();
+    })();
+</script>
+</body>
+</html>
